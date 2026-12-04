@@ -23,7 +23,7 @@ Within our codebase, there aren’t many standards to be particularly aware of, 
 
 ## Hungarian Notation 
 
-Hungarian notation is a set of naming conventions used in programming that adds extra readability to a codebase. To see the full list of standards, the [Wikipedia article](https://en.wikipedia.org/wiki/Hungarian_notation) goes extremely in depth into the different naming conventions that you can use. As for Team 1710 Programming, we will use only two specific standards:
+Hungarian notation is a set of naming conventions used in programming that adds extra readability to a codebase. To see the full list of standards, the [Wikipedia article](https://en.wikipedia.org/wiki/Hungarian_notation) goes in depth into the different naming conventions that you can use. As for Team 1710 Programming, we will use only two specific standards:
 
 
 -  **`m_`: Prefixing class variables especially private variables**
