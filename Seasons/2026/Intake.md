@@ -1,216 +1,89 @@
 ## Overview
 
-The `Intake` subsystem manages two coordinated mechanisms: a roller assembly that draws game pieces in, and a deployment arm (referred to as the "deployment motor") that rotates the intake between a stowed position and the floor. It is built on a layered IO abstraction, meaning the same `Intake` class drives both real hardware (`IntakeIOCTRE`) and simulation (`IntakeIOSIM`) without any changes to the high-level logic.
+`Intake` coordinates the roller assembly and deployment arm. It selects motion targets by state, monitors for roller jams and a stuck arm, and drives either CTRE hardware or a simulation backend through `IntakeIO`.
 
-The subsystem's three headline features are:
-
-- **State-driven motion** — a compact `IntakeStates` enum encodes every operating mode with its own arm setpoint, roller speed, and per-state MotionMagic velocity/acceleration profile.
-- **Automatic jam recovery** — debouncer-gated current and velocity checks detect roller jams and trigger a timed reversal without any driver input.
-- **Deployment stuck detection** — a parallel debouncer watches for abnormally high deployment-motor current and temporarily commands the arm down to relieve the load, then returns it to its target.
-
----
+- **State-driven control** sets arm angle, roller output, and deployment motion constraints.
+- **Jam and stuck monitoring** use current, velocity, and timed debouncers.
+- **Bump override** runs the rollers in reverse without changing the active state.
 
 ## Architecture
-*See [[Subsystem Architecture]] for more info*
+
+Text
 
 ```
-Intake (subsystem / state machine)
-  └── IntakeIO (interface)
-        ├── IntakeIOCTRE  (real robot – TalonFX motors, CTRE Phoenix 6)
-        └── IntakeIOSIM   (simulation – SingleJointedArmSim + SmartDashboard)
+Intake (state machine and recovery logic)
+  └── IntakeIO
+        ├── IntakeIOCTRE (TalonFX hardware)
+        └── IntakeIOSIM (arm physics and mechanism visualization)
 ```
 
-`Intake` never references any motor controller directly. Every hardware call goes through the `IntakeIO` interface, keeping the state-machine logic hardware-agnostic.
-
-The subsystem also accepts two constructor dependencies injected at robot startup:
+`Intake` communicates with motors and sensors through `IntakeIO`.
 
 |Dependency|Type|Purpose|
 |---|---|---|
 |`io`|`IntakeIO`|Hardware or simulation backend|
-|`consumer`|`TimesConsumer`|Callback to change the subsystem's scheduler period|
-|`bumpSupplier`|`BooleanSupplier`|Override that runs the rollers in reverse at full speed|
-
----
-
-## Motor Control
-
-### Deployment Arm — `DynamicMotionMagicVoltage`
-
-The arm is controlled with CTRE's `DynamicMotionMagicVoltage` request, which lets each state supply its own velocity and acceleration constraints at runtime rather than using a fixed profile baked into the motor configuration. This means the arm moves quickly when jostling (high velocity/acceleration) but more gently when deploying during normal intake (lower values).
-
-```java
-m_deploymentMotor.setControl(
-    m_deploymentRequest
-        .withPosition(angle)
-        .withVelocity(velocity)
-        .withAcceleration(acceleration));
-```
-
-`FOC` (Field-Oriented Control) is enabled on this request for improved torque accuracy.
-
-**Slot 0 gains (deployment motor):**
-
-|Gain|Value|Notes|
-|---|---|---|
-|kG|0.4|Arm cosine gravity compensation|
-|kV|6.625|Velocity feedforward|
-|kP|0.2|Proportional position error|
-|kS, kA, kI, kD|0|Not tuned / not needed|
-|GravityType|`Arm_Cosine`|Scales kG by cos(θ) automatically|
-|StaticFeedforwardSign|`UseClosedLoopSign`|Matches kS direction to motion direction|
-
-The sensor-to-mechanism ratio is **50:1** (gear reduction). The motor is initialized to position `0.29 rotations`, which corresponds to the fully stowed (`Up`) position. A soft stop is enforced in `setAngle`: if the measured position is below `0.0875 rotations` and the target is the `Down` setpoint, the motor is commanded to stop rather than push further into the hard stop.
-
-### Intake Rollers — `VoltageOut`
-
-The rollers use open-loop `VoltageOut` control. The speed value from `IntakeStates` (a normalized `[-1.0, 1.0]` value) is scaled to volts:
-
-```java
-m_intakeMotor.setControl(m_intakeRequest.withOutput(speed * 12));
-```
-
-A secondary follower motor (`m_intakeMotorFollower`) is configured in opposition to the leader via CTRE's `Follower` control with `MotorAlignmentValue.Opposed`. An open-loop voltage ramp of `0.0625 s` is applied to both roller motors to limit inrush current.
-
----
+|`consumer`|`TimesConsumer`|Reschedules the subsystem when its period changes|
+|`bumpSupplier`|`BooleanSupplier`|Activates the reverse-roller override|
 
 ## State Machine
-*For more information, see [[Finite State Machine]]*
 
-The active state is stored in `m_currentState` and changed via `setState(IntakeStates)`. Each state bundles all the parameters needed for one operating mode:
+Each state sets a deployment target, roller speed, and deployment velocity and acceleration constraints. `setState()` changes the state unless testing is enabled; `setStateTesting()` works only in testing mode. A state change with a different period notifies `TimesConsumer`.
 
-|State|Arm Setpoint|Roller Speed|Velocity|Acceleration|Period|
-|---|---|---|---|---|---|
-|`Up`|0.29 rot|0|1|0.5|60 ms|
-|`UpAndIntake`|0.29 rot|1.0 (in)|1|0.5|60 ms|
-|`Half`|0.15 rot|1.0 (in)|1.25|0.75|60 ms|
-|`Down`|0° (0 rot)|0|1|0.5|60 ms|
-|`Jostle`|0.05 rot ↔ 0.125 rot|1.0 (in)|1.5|1.5|20 ms|
-|`Jammed`|0° (0 rot)|−0.3 (out)|1|0.5|20 ms|
-|`Intaking`|0° (0 rot)|1.0 (in)|1|0.5|20 ms|
+|State|Arm target|Roller output|Period|
+|---|---|---|---|
+|`Up`|0.29 rot|0|Frequent|
+|`UpAndIntake`|0.29 rot|0.7|Frequent|
+|`Half`|0.15 rot|0.7|Frequent|
+|`Down`|0 rot|0|Frequent|
+|`Jostle`|0.05 ↔ 0.125 rot|0.7|Infrequent|
+|`Jammed`|0 rot|−0.3|Infrequent|
+|`Intaking`|0 rot|0.7|Infrequent|
+|`IntakingAuto`|0 rot|0.7|Infrequent|
 
-States with a 20 ms period (`Jostle`, `Jammed`, `Intaking`) run the subsystem's `periodic()` faster than idle states. When `setState` is called with a state whose period differs from the current state's, it notifies the `TimesConsumer` to reschedule the subsystem accordingly.
+The current source refers to `IntakeConstants.kFrequentInterval` and `kInfrequentInterval`, but those constants are not present in the checked `IntakeConstants.java`; the actual periods therefore need to be verified.
 
-### Bump Override
+When `bumpSupplier` is true, `periodic()` commands the rollers to −1.0 instead of running the normal roller and jam logic. Deployment control continues according to the active state.
 
-At the top of every `periodic()` call, `m_bumpSupplier` is checked first. If it returns `true`, the rollers are driven at `−1.0` (full reverse) regardless of the current state, bypassing all jam logic. This is intended for clearing fuel from the intake when going over the bump.
+## Jam and Stuck Recovery
 
----
+Roller jam detection runs only in `Intaking`. It requires roller current at or above the configured threshold and velocity at or below the speed threshold. After the detection delay, a persistent jam starts a timed reversal using the `Jammed` state’s −0.3 output. The `m_wasJammed` flag keeps the reversal active until its timer completes.
 
-## Jam Detection & Recovery
+Stuck detection runs only in `Up`. After a settling delay, sustained deployment current above the threshold commands the arm down for a timed interval, then resumes the `Up` target. Other states clear the stuck-detection timers and flag.
 
-Jam detection is only active in the `Intaking` state. It uses three `Debouncer` objects to gate entry into, persistence of, and exit from the jammed condition:
+**Configuration caveat:** In the current constants, the roller jam threshold is 10,000,000 A and the jam persistence time is 100,000 seconds. Those values make automatic jam recovery effectively inactive. The stuck threshold is 100 A; its detection delay and recovery interval are 0.5 seconds, with a 0.1-second persistence time.
 
-```
-m_minimumJamTime   — must elapse before jam detection activates (prevents false triggers on startup)
-m_jamTime          — how long the jam condition must persist before recovery begins
-m_jamUndoTime      — how long the reversal runs before resuming normal intake
-```
+In `Jostle`, the arm switches between its two targets when the deployment Motion Magic reference slope is exactly zero.
 
-The jam condition itself (`isJammed()`) is:
+## Hardware Control
 
-```java
-rollerCurrent >= kJamCurrent  &&  rollerVelocity <= kJamSpeedThreshold
-```
+`IntakeIOCTRE` uses `DynamicMotionMagicVoltage` with FOC for deployment and `VoltageOut` with FOC for the rollers. State roller speeds are scaled by 12 to produce the voltage request. The follower roller motor follows the leader in opposition.
 
-High current combined with low velocity is a reliable indicator that something is blocking the rollers.
+|Configuration|Deployment|Rollers|
+|---|---|---|
+|Control|Dynamic Motion Magic Voltage|Open-loop Voltage Out|
+|kG / kS / kV|0.4 / 0.05 / 6.25|—|
+|kP / kI / kD / kA|0.75 / 0 / 0 / 0|—|
+|Sensor-to-mechanism ratio|50:1|—|
+|Current limits|70 A supply; 45 A stator|50 A supply; 80 A stator|
+|Voltage ramp|—|0.0625 s|
 
-**Recovery sequence:**
-
-1. `m_minimumJamTime` has elapsed (detection enabled).
-2. `isJammed()` remains true for `kJamMinimumTime` → `m_wasJammed = true`.
-3. The rollers are commanded to `Jammed.rollerSpeed` (−0.3) for `kJamUndoTime`.
-4. After `kJamUndoTime` elapses, the debouncers are reset and normal intake speed resumes.
-
-A `m_wasJammed` flag prevents the condition from flickering: once jammed is declared, the reversal continues until the undo timer completes even if the jam clears momentarily.
-
----
-
-## Deployment Stuck Detection
-
-When the intake is in the `Up` state (returning to stow), the deployment motor current is monitored to detect cases where the arm is mechanically obstructed. The logic mirrors the roller jam pattern using its own set of debouncers:
-
-```
-m_minimumStuckTime  — settling time before stuck detection activates
-m_stuckTime         — how long high current must persist to declare "stuck"
-m_stuckUndoTime     — how long the arm is driven down before retrying the stow
-```
-
-**Recovery sequence:**
-
-1. `m_minimumStuckTime` has elapsed.
-2. `isStuck()` (`deploymentCurrent >= kStuckCurrent`) remains true for `kStuckMinimumTime` → `m_wasStuck = true`.
-3. The arm is commanded to `Down.setpoint` (0°) for `kStuckUndoTime` — moving away from the obstruction.
-4. After `kStuckUndoTime`, debouncers reset and the arm re-attempts the `Up` setpoint.
-
-Stuck detection is only active in the `Up` state; all other deployment states clear all three stuck debouncers on every tick.
-
----
-
-## Jostle Behavior
-
-The `Jostle` state oscillates the arm between two angles (`setpoint = 0.05 rot`, `m_alternate = 0.125 rot`) push fuel into the feeder. The transition between the two positions is triggered by reading the MotionMagic reference slope from the deployment motor:
-
-```java
-if (m_io.getSetpointReferenceVelocityIsZero()) {
-    m_wasUp = !m_wasUp;
-}
-```
-
-`getSetpointReferenceVelocityIsZero()` returns `true` when the closed-loop reference slope reaches zero — i.e., the MotionMagic profile has finished its current move and the arm is settled. At that point, `m_wasUp` is toggled to target the opposite angle. This produces a natural oscillation that is self-pacing: the arm only reverses once it has actually reached each waypoint.
-
-The Jostle state uses higher velocity (1.5) and acceleration (1.5) than normal states to snap between positions quickly, and runs at the 20 ms scheduler period for responsiveness.
-
----
-
-## Signal Refresh
-
-`IntakeIOCTRE` maintains three cached `BaseStatusSignal` arrays (intake motor, follower, deployment) plus one dedicated signal for the deployment motor's closed-loop reference slope. All are configured at **50 Hz** and refreshed together at the start of each `update()` call:
-
-```java
-BaseStatusSignal.refreshAll(m_intakeSignals);
-BaseStatusSignal.refreshAll(m_intakeFollowerSignals);
-BaseStatusSignal.refreshAll(m_deploymentSetpointVelocitySignal);
-BaseStatusSignal.refreshAll(m_deploymentSignals);
-```
-
-`optimizeBusUtilization()` is called on all three TalonFX devices to suppress signals that are not explicitly requested, reducing CAN bus load.
-
----
+The deployment motor starts at 0.29 rotations. A soft stop stops it if its measured position is below 0.0875 rotations and its target is the `Down` setpoint. Basic status signals and the deployment reference-slope signal are refreshed at 50 Hz; bus utilization is optimized on all three motors.
 
 ## Simulation
-*See [[Subsystem Architecture#Simulation|simulation]] for more info*
 
-`IntakeIOSIM` provides a physics-backed arm simulation using WPILib's `SingleJointedArmSim` with a `ProfiledPIDController` (kP = 5) tracking the angle setpoint. Roller behavior is visual only; no physics are simulated for the rollers.
+`IntakeIOSIM` contains a `SingleJointedArmSim` controlled by a profiled PID controller (`kP = 5`) and an `IntakeVisualSim` for the arm and rollers. Roller behavior is visual; dashboard values provide simulated roller velocity/current and deployment current for recovery testing.
 
-Jam and stuck testing is enabled via SmartDashboard sliders that feed `getRollerVelocity()`, `getRollerCurrent()`, and `getDeploymentCurrent()` — allowing the full jam and stuck recovery sequences to be triggered without real hardware.
+**Implementation caveat:** `IntakeIO` declares `setAngle(angle, velocity, acceleration)`, but `IntakeIOSIM` only defines `setAngle(angle)`. Calls made by `Intake` through the interface therefore use the default no-op method, so the arm simulation does not receive its state targets as currently written. The simulation also uses fixed PID constraints rather than the per-state velocity and acceleration values.
 
-The `IntakeVisualSim` helper renders the arm angle and roller spin in a `Mechanism2d` widget on SmartDashboard.
+## IO Comparison
 
-> **Note:** `IntakeIOSIM.setAngle` does not accept the `velocity` and `acceleration` parameters present in the `IntakeIO` interface — the simulation uses a fixed `ProfiledPIDController` with constant constraints regardless of the active state.
-
----
+|Operation|CTRE|Simulation|
+|---|---|---|
+|Deployment target|Dynamic Motion Magic with state constraints|Arm physics method exists, but does not match the interface signature|
+|Roller output|Voltage request scaled from state speed|Updates roller visualization|
+|Jam/stuck inputs|Motor current and velocity signals|SmartDashboard test values|
+|Signal update|Refreshes cached TalonFX signals|No `update()` override|
 
 ## Logging
 
-The subsystem and its IO layer are annotated with `@Logged` (WPILib Epilogue). Key signals and their logging importance:
-
-|Field|Importance|
-|---|---|
-|`m_io` (IO layer)|CRITICAL|
-|`m_currentState`|INFO|
-|`m_wasJammed`|INFO|
-|`m_wasStuck`|INFO|
-|`m_wasUp`|CRITICAL|
-|`isJammed()`|CRITICAL|
-|`isStuck()`|CRITICAL|
-|Roller/follower current & velocity|DEBUG|
-|Deployment current|DEBUG|
-|`m_angleSetpoint` (CTRE)|INFO|
-
-Fields marked `@NotLogged` include the debouncers, the `BooleanSupplier`, the motor request objects, and the `TimesConsumer`.
-
----
-
-## Testing Mode
-
-Calling `setTesting(true)` locks out `setState()` so that automated command calls cannot override the state during on-robot testing. In this mode, only `setStateTesting()` can change the active state, allowing direct control from a test dashboard or SysId routine without interference from the command scheduler.
+`Intake` logs its IO at CRITICAL importance, state and recovery flags at INFO, and `isJammed()` / `isStuck()` at CRITICAL. IO current and velocity inputs are DEBUG; the CTRE deployment angle setpoint is INFO. Simulation dashboard keys include `Intake/JamTest/Velocity`, `Intake/JamTest/Current`, `Intake/StuckTest/DeploymentCurrent`, and `ArmVisuals`.
