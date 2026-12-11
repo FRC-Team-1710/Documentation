@@ -17,7 +17,7 @@ If you are new to the team or this is your first time viewing this documentation
 
 - [[From Zero]]
 	- This page contains guides to bring you from zero experience to build season ready. Therefore, if you aiming to use this documentation as a guide, start here.
-- [[Core]]
+- [[1. Core]]
 	- If you are opening this documentation for reference on how our team conducts programming the robot, this is the right place to start. We go over our team's makeup and standards.
 - [[Seasons]]
 	- This is essentially an archive of past seasons' documentation and various highlights from past seasons' code. 

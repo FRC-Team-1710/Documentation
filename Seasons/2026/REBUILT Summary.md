@@ -5,7 +5,7 @@ created: 2026-02-21
 description: Overview of the 2026 FRC season
 ---
 
-# 2026 Season — [Game Name]
+# 2026 Season — [Rebuilt]
 
 > **Season Year:** 2026
 > **Game:** REBUILT

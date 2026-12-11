@@ -8,9 +8,9 @@ Welcome to the programming subteam documentation. Whether you're brand new to th
 
 Start here if you're just getting set up:
 
-1. [[Setup & Environment]] — Install everything you need
-2. [[Git Workflow]] — How we use version control
-3. [[Coding Standards]] — How we write and format code
+1. [[4. Setup & Environment]] — Install everything you need
+2. [[3. Git Workflow]] — How we use version control
+3. [[2. Coding Standards]] — How we write and format code
 4. [[Subsystem Architecture]] — How our robot code is structured
 5. [[Intro to Command-Based]] — Core WPILib pattern we use
 
@@ -18,7 +18,7 @@ Start here if you're just getting set up:
 
 ## 📂 Sections
 
-### [[Core]]
+### [[1. Core]]
 Stable references that apply across all seasons — environment setup, standards, architecture patterns.
 
 ### [[Seasons]]
