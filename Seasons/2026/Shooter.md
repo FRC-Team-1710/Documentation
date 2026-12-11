@@ -1,6 +1,6 @@
 ## Overview
 
-`Shooter` controls the flywheel and adjustable hood. Its responsibilities include applying state-based targets, reporting whether the flywheel and hood are ready, and connecting the simulation to `FuelSim`.
+`Shooter` controls the flywheel and adjustable hood. Its responsibilities include applying state-based targets, reporting whether the flywheel and hood are ready, and connecting the simulation to `FuelSim`.   
 
 - **State-based control** selects targets and update periods by operating mode.
 - **Dynamic targeting** uses `ShooterMath4` for scoring and passing solutions.
