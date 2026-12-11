@@ -118,4 +118,4 @@ When a `FuelSim` instance is provided and shooting is enabled, five debouncers g
 
 `Shooter` marks its IO, current state, target velocity, hood target, and readiness checks as critical; `m_shouldOverride` is logged at INFO importance. Motor references in CTRE IO are also marked critical.
 
-Simulation publishes the flywheel and hood mechanisms, while `ShooterMath4` publishes shot-solution telemetry. SmartDashboard tuning keys include `tuning/ShooterMult`, `tuning/preferredMinArrivalAngleDeg`, `tuning/speedTransferEfficiency`, and `tuning/tuningShooter`.
+Simulation publishes the flywheel and hood mechanisms, while `ShooterMath4` publishes shot-solution telemetry. SmartDashboard tuning keys include `tuning/ShooterMult`, `tuning/preferredMinArrivalAngleDeg`, `tuning/speedTransferEfficiency`, and `tuning/tuningShooter`.  
